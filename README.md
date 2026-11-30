@@ -38,12 +38,12 @@
 
 | 列 | 内容示例 | 数据来源 |
 | --- | --- | --- |
-| 归属地 | `四川省 · 成都市`、`California · San Francisco` | 百度开放数据、ipwho.is、ip.sb、ipapi.co、ipinfo.io、DB-IP（按优先级回退） |
-| 运营商 | `中国电信`、`China Unicom` | 百度接口地址字段中的运营商后缀、ipwho.is 的 `connection.isp`、ipapi.co 的 `org` 等 |
+| 归属地 | `四川省 · 成都市`、`California · San Francisco` | ip.sb、ipwho.is、百度开放数据、ipapi.co、ipinfo.io、DB-IP（按此顺序回退） |
+| 运营商 | `中国电信`、`China Unicom` | 优先取 ip.sb 的 `organization`、ipwho.is 的 `connection.org`、百度接口地址字段中的运营商后缀等 |
 
 实现要点：
 
-- 同一个 IP 只查询一次，归属地和运营商两列共用结果；结果写满前会尝试下一个数据源补充，拿到两者后停止。
+- 同一个 IP 只查询一次，归属地和运营商两列共用结果；按 ip.sb → ipwho.is → 百度 → 其余接口的顺序尝试，结果写满前会继续下一个数据源补充，拿到两者后停止。ip.sb 同时支持 IPv4 和 IPv6；它对缺少浏览器 UA 的请求会返回 403，脚本已在 GeoIP 请求中统一带上浏览器 UA。
 - 成功结果缓存 30 天，失败结果缓存 10 分钟；查询并发数为 3，相邻请求间隔 300 毫秒；遇到 HTTP 429 的接口冷却 60 秒。
 - 内网 IP（含 IPv4 私网段、IPv6 唯一本地地址与链路本地地址）直接显示「内网」，不发起外部请求。
 - 国内省级行政区名称统一为中文全称；「中国香港」「中国澳门」等地区按规范显示。
@@ -80,7 +80,7 @@
 
 ## 隐私说明
 
-Peer 列表中出现的公网 IP 会被发送给脚本头中 `@connect` 声明的第三方 GeoIP 服务，用于查询归属地和运营商；内网 IP 不会外发。查询结果保存在浏览器 `localStorage` 中（键名 `qbt-webui-optimization-ip-cache-v1`），可通过上述 `clearCache()` 清除。如果不希望向第三方发送 IP，通过扩展菜单关闭「Peer 归属地/运营商」开关即可。开关状态由用户脚本管理器保存，并以 `localStorage` 作为回退。
+Peer 列表中出现的公网 IP 会被发送给脚本头中 `@connect` 声明的第三方 GeoIP 服务，用于查询归属地和运营商；内网 IP 不会外发。查询结果保存在浏览器 `localStorage` 中（键名 `qbt-webui-optimization-ip-cache-v4`），可通过上述 `clearCache()` 清除。如果不希望向第三方发送 IP，通过扩展菜单关闭「Peer 归属地/运营商」开关即可。开关状态由用户脚本管理器保存，并以 `localStorage` 作为回退。
 
 ## 兼容性
 

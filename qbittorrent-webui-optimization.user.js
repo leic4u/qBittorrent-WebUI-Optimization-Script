@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         qBittorrent WebUI 优化脚本（Tracker 批量管理 + Peer 归属地/运营商）
 // @namespace    https://github.com/leic4u/qBittorrent-WebUI-Optimization-Script
-// @version      1.1.4
+// @version      1.1.7
 // @description  为 qBittorrent 官方 WebUI 提供批量 Tracker 管理，并在 Peer 列表显示归属地和运营商；IP 查询结果带缓存与多接口回退。
 // @author       leic4u
 // @license      GPL-3.0-or-later
@@ -69,14 +69,14 @@
     }
 
     const CONFIG = {
-        version: '1.1.4',
+        version: '1.1.7',
 
         // 初始值来自持久化开关；运行时可通过管理器下拉菜单切换，切换后刷新生效。
         enableTrackerTool: readToggle(TOGGLE_KEYS.tracker, true),
         enablePeerInfo: readToggle(TOGGLE_KEYS.peer, true),
 
         // 缓存与列顺序键名独立命名，避免与旧脚本互相污染。
-        cacheKey: 'qbt-webui-optimization-ip-cache-v1',
+        cacheKey: 'qbt-webui-optimization-ip-cache-v4',
         orderMigrationKey: 'qbt-webui-optimization-column-order-v1',
         successTTL: 30 * 24 * 60 * 60 * 1000,
         failureTTL: 10 * 60 * 1000,
@@ -161,9 +161,22 @@
         [/中国铁通/, '中国铁通']
     ];
 
+    // 部分接口（如 ipwho.is）的 isp 字段实际返回运营商注册地址，形如
+    // "No.31,Jin-rong Street"，不能当作运营商展示。命中这些特征即视为无效值。
+    const ADDRESS_PATTERNS = [
+        /\bNo\.?\s*\d+/i,
+        /\b\d+\s*(?:street|st\.?|road|rd\.?|avenue|ave\.?|lane|ln\.?|boulevard|blvd\.?)\b/i,
+        /[街路巷弄号栋室楼]\s*\d+/,
+        /[省市县区镇村]\w*[街路巷弄]\w*号/
+    ];
+
+    function isLikelyAddress(value) {
+        return ADDRESS_PATTERNS.some(pattern => pattern.test(value));
+    }
+
     function normalizeISP(raw) {
         const value = String(raw || '').replace(/^AS\d+\s*/i, '').trim();
-        if (!value) return '';
+        if (!value || isLikelyAddress(value)) return '';
         for (const [pattern, label] of ISP_RULES) {
             if (pattern.test(value)) return label;
         }
@@ -245,7 +258,8 @@
         const country = String(raw?.country || '').trim();
         const countryCode = String(raw?.countryCode || '').trim().toUpperCase();
         const region = normalizeRegion(raw?.region);
-        const city = String(raw?.city || '').trim();
+        // city 也要归一化：否则英文 "Shanghai" 会和已转成中文的 region「上海市」重复显示。
+        const city = normalizeRegion(raw?.city);
         const isp = normalizeISP(raw?.isp);
         const isChina = countryCode === 'CN' || country === 'China' || country === '中国';
 
@@ -272,20 +286,23 @@
     }
 
     // ---------- GeoIP 数据源（按优先级回退） ----------
+    // 顺序：IP.SB > IPWho > Baidu > 其余。ip.sb 同时支持 IPv4/IPv6，
+    // 但对缺少浏览器 UA 的请求返回 403，故 GeoIP 请求统一带 navigator.userAgent。
     const PROVIDERS = [
         {
-            name: 'Baidu',
-            ipv4Only: true,
+            name: 'IP.SB',
             url(ip) {
-                return `https://opendata.baidu.com/api.php?co=&resource_id=6006&oe=utf8&query=${encodeURIComponent(ip)}`;
+                return `https://api.ip.sb/geoip/${encodeURIComponent(ip)}`;
             },
             parse(data) {
-                if (!data || String(data.status) !== '0' || !Array.isArray(data.data) || !data.data[0]) return null;
-                const location = String(data.data[0].location || '').trim();
-                if (!location) return null;
-                const parsed = parseChineseLocation(location);
-                if (!parsed.region && !parsed.city) return null;
-                return { country: '中国', countryCode: 'CN', region: parsed.region, city: parsed.city, isp: parsed.isp };
+                if (!data || !data.country) return null;
+                return {
+                    country: data.country,
+                    countryCode: data.country_code,
+                    region: data.region,
+                    city: data.city,
+                    isp: data.organization || data.isp || ''
+                };
             }
         },
         {
@@ -300,26 +317,27 @@
                     countryCode: data.country_code,
                     region: data.region,
                     city: data.city,
-                    isp: data.connection?.isp || data.connection?.org || ''
+                    // ipwho.is 的 isp 可能是注册地址（如 "No.31,Jin-rong Street"），
+                    // org 通常是真正的运营商名，因此优先取 org。
+                    isp: data.connection?.org || data.connection?.isp || ''
                 };
                 if (!result.country && !result.region && !result.isp) return null;
                 return result;
             }
         },
         {
-            name: 'IP.SB',
+            name: 'Baidu',
+            ipv4Only: true,
             url(ip) {
-                return `https://api.ip.sb/geoip/${encodeURIComponent(ip)}`;
+                return `https://opendata.baidu.com/api.php?co=&resource_id=6006&oe=utf8&query=${encodeURIComponent(ip)}`;
             },
             parse(data) {
-                if (!data || !data.country) return null;
-                return {
-                    country: data.country,
-                    countryCode: data.country_code,
-                    region: data.region,
-                    city: data.city,
-                    isp: data.isp || data.organization || ''
-                };
+                if (!data || String(data.status) !== '0' || !Array.isArray(data.data) || !data.data[0]) return null;
+                const location = String(data.data[0].location || '').trim();
+                if (!location) return null;
+                const parsed = parseChineseLocation(location);
+                if (!parsed.region && !parsed.city) return null;
+                return { country: '中国', countryCode: 'CN', region: parsed.region, city: parsed.city, isp: parsed.isp };
             }
         },
         {
@@ -420,7 +438,9 @@
                 timeout: CONFIG.requestTimeout,
                 headers: {
                     Accept: 'application/json,text/plain,*/*',
-                    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7'
+                    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7',
+                    // ip.sb 对缺少/非浏览器 UA 的请求返回 403，需显式带上浏览器 UA。
+                    'User-Agent': navigator.userAgent
                 },
                 onload(response) {
                     if (response.status < 200 || response.status >= 300) {
